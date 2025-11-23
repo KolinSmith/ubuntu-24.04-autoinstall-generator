@@ -147,6 +147,41 @@ function parse_params() {
 
 ubuntu_gpg_key_id="843938DF228D22F7B3742BC0D94AA3F0EFE21092"
 
+function verify_keyring() {
+        local keyring_path="${script_dir}/${ubuntu_gpg_key_id}.keyring"
+
+        if [ ! -f "$keyring_path" ]; then
+                return 1
+        fi
+
+        # Check if keyring actually contains the expected key
+        if ! gpg -q --no-default-keyring --keyring "$keyring_path" --list-keys "$ubuntu_gpg_key_id" &>/dev/null; then
+                log "⚠️ Existing keyring is corrupted or empty, will regenerate..."
+                rm -f "$keyring_path" "${keyring_path}~"
+                return 1
+        fi
+
+        return 0
+}
+
+function download_gpg_key() {
+        local keyring_path="${script_dir}/${ubuntu_gpg_key_id}.keyring"
+
+        log "🌎 Downloading and saving Ubuntu signing key..."
+        if ! gpg -q --no-default-keyring --keyring "$keyring_path" --keyserver "hkps://keyserver.ubuntu.com" --recv-keys "$ubuntu_gpg_key_id" 2>/dev/null; then
+                rm -f "$keyring_path" "${keyring_path}~"
+                die "💥 Failed to download Ubuntu signing key from keyserver. Check your internet connection."
+        fi
+
+        # Verify the key was actually imported
+        if ! gpg -q --no-default-keyring --keyring "$keyring_path" --list-keys "$ubuntu_gpg_key_id" &>/dev/null; then
+                rm -f "$keyring_path" "${keyring_path}~"
+                die "💥 Downloaded keyring appears to be invalid."
+        fi
+
+        log "👍 Downloaded and saved to $keyring_path"
+}
+
 parse_params "$@"
 
 tmpdir=$(mktemp -d)
@@ -188,19 +223,34 @@ if [ ${gpg_verify} -eq 1 ]; then
                 log "☑️ Using existing SHA256SUMS-${sha_suffix} & SHA256SUMS-${sha_suffix}.gpg files."
         fi
 
-        if [ ! -f "${script_dir}/${ubuntu_gpg_key_id}.keyring" ]; then
-                log "🌎 Downloading and saving Ubuntu signing key..."
-                gpg -q --no-default-keyring --keyring "${script_dir}/${ubuntu_gpg_key_id}.keyring" --keyserver "hkps://keyserver.ubuntu.com" --recv-keys "${ubuntu_gpg_key_id}"
-                log "👍 Downloaded and saved to ${script_dir}/${ubuntu_gpg_key_id}.keyring"
-        else
+        # Check if keyring exists and is valid
+        if verify_keyring; then
                 log "☑️ Using existing Ubuntu signing key saved in ${script_dir}/${ubuntu_gpg_key_id}.keyring"
+        else
+                download_gpg_key
         fi
 
         log "🔐 Verifying ${source_iso} integrity and authenticity..."
-        gpg -q --keyring "${script_dir}/${ubuntu_gpg_key_id}.keyring" --verify "${script_dir}/SHA256SUMS-${sha_suffix}.gpg" "${script_dir}/SHA256SUMS-${sha_suffix}" 2>/dev/null
-        if [ $? -ne 0 ]; then
+        gpg_verify_attempt=0
+        gpg_verify_success=0
+
+        while [ $gpg_verify_attempt -lt 2 ]; do
+                if gpg -q --keyring "${script_dir}/${ubuntu_gpg_key_id}.keyring" --verify "${script_dir}/SHA256SUMS-${sha_suffix}.gpg" "${script_dir}/SHA256SUMS-${sha_suffix}" 2>/dev/null; then
+                        gpg_verify_success=1
+                        break
+                else
+                        gpg_verify_attempt=$((gpg_verify_attempt + 1))
+                        if [ $gpg_verify_attempt -eq 1 ]; then
+                                log "⚠️ GPG verification failed, attempting to regenerate keyring..."
+                                rm -f "${script_dir}/${ubuntu_gpg_key_id}.keyring" "${script_dir}/${ubuntu_gpg_key_id}.keyring~"
+                                download_gpg_key
+                        fi
+                fi
+        done
+
+        if [ $gpg_verify_success -eq 0 ]; then
                 rm -f "${script_dir}/${ubuntu_gpg_key_id}.keyring~"
-                die "👿 Verification of SHA256SUMS signature failed."
+                die "👿 Verification of SHA256SUMS signature failed after retry. The keyring may be corrupted or the SHA256SUMS file may be invalid."
         fi
 
         rm -f "${script_dir}/${ubuntu_gpg_key_id}.keyring~"
