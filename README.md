@@ -1,4 +1,5 @@
 # Ubuntu Autoinstall Generator
+# article: https://blog.linux-ng.de/2025/01/07/unattended-ubuntu-iso/
 A script to generate a fully-automated ISO image for installing Ubuntu onto a machine without human interaction. This uses the new autoinstall method
 for Ubuntu 20.04 and newer.
 
